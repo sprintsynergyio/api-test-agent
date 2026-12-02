@@ -43,6 +43,7 @@ jobs:
       - run: npm run test:importers
       - run: npm run test:safety
       - run: npm run test:security
+      - run: npm run test:npm-audit
       - run: npm run test:exit
       - run: npm run test:auth
       - run: npm run test:http
