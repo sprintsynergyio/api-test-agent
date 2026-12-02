@@ -102,7 +102,8 @@
     "test:setup-chains": "tsx agent/setup-chains.test.ts",
     "test:ui-atlassian": "node ui/atlassian.test.mjs",
     "mock:atlassian": "node scripts/mock-atlassian.mjs",
-    "test:e2e": "node scripts/e2e-fake.mjs"
+    "test:e2e": "node scripts/e2e-fake.mjs",
+    "test:npm-audit": "tsx agent/npm-audit.test.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
@@ -125,6 +126,7 @@
   "overrides": {
     "follow-redirects": "^1.16.3",
     "dompurify": "^3.4.17",
-    "fast-xml-parser": "^5.12.1"
+    "fast-xml-parser": "^5.12.1",
+    "cross-spawn": "^7.1.2"
   }
 }
