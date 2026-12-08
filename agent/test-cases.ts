@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { readSheet } from 'read-excel-file/node';
 import { AGENT_CASE_PREFIX, TEST_TYPES } from './model';
+import { isRobotSource, loadRobotCases, parseRobotUpload, RobotError, ROBOT_EXTENSIONS } from './robot';
 import { fillPlaceholders, type TestData } from './test-data';
 
 // The team's own test case sheet: CSV, TSV (what Excel and Google Sheets put on the clipboard) or XLSX,
@@ -156,7 +157,7 @@ export type SheetWarning = { row: number | null; caseId: string | null; message:
 export type CaseSource = { kind: 'jira' | 'confluence' | 'zephyr'; link: string; label: string; steps: string | null };
 
 export type ParsedSheet = {
-  format: 'csv' | 'tsv' | 'xlsx' | 'jira' | 'confluence' | 'zephyr';
+  format: 'csv' | 'tsv' | 'xlsx' | 'jira' | 'confluence' | 'zephyr' | 'robot';
   source?: CaseSource;
   // Field -> the header it was read from.
   columns: Partial<Record<CaseField, string>>;
@@ -441,14 +442,16 @@ function looksLikeXlsx(buf: Buffer): boolean {
   return buf.length >= 4 && buf.readUInt32LE(0) === 0x04034b50;
 }
 
-// A sheet from bytes (an upload) or pasted text. name is the file name, used for the format only.
+// A sheet from bytes (an upload) or pasted text. name is the file name, used for the format only. A
+// .robot file is a Robot Framework suite (agent/robot.ts): only that file, so its resource files are not read.
 export async function parseSheet(input: Buffer | string, name = ''): Promise<ParsedSheet> {
   const ext = extname(name).toLowerCase();
   if (ext === '.xls') throw new SheetError('old .xls files are not supported; save the sheet as .xlsx or .csv');
+  if (ROBOT_EXTENSIONS.includes(ext)) return asSheetError(() => parseRobotUpload(input, name));
   // A named file must be a sheet type (an upload named report.pdf is refused by its type, not read as a
   // CSV and refused for missing columns). A name without an extension (pasted text) is read as text.
   if (ext && ![...SHEET_EXTENSIONS, '.xlsm'].includes(ext)) {
-    throw new SheetError(`${basename(name)} is not a test case sheet: upload a ${SHEET_EXTENSIONS.join(', ')} file (Excel: save as .xlsx)`);
+    throw new SheetError(`${basename(name)} is not a test case sheet: upload a ${TEST_CASE_EXTENSIONS.join(', ')} file (Excel: save as .xlsx)`);
   }
   if (typeof input !== 'string' && (ext === '.xlsx' || ext === '.xlsm' || looksLikeXlsx(input))) {
     return casesFromRows(await parseXlsxRows(input), 'xlsx');
@@ -463,12 +466,26 @@ export async function parseSheet(input: Buffer | string, name = ''): Promise<Par
 }
 
 export const SHEET_EXTENSIONS = ['.csv', '.tsv', '.txt', '.xlsx'];
+// Every file the test cases may come from: the sheets plus Robot Framework suites.
+export const TEST_CASE_EXTENSIONS = [...SHEET_EXTENSIONS, ...ROBOT_EXTENSIONS];
+
+function asSheetError<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof RobotError) throw new SheetError(`Robot Framework suite: ${err.message}`);
+    throw err;
+  }
+}
 
 export async function loadSheetFile(file: string): Promise<ParsedSheet> {
   const ext = extname(file).toLowerCase();
   if (ext === '.xls') throw new SheetError('old .xls files are not supported; save the sheet as .xlsx or .csv');
+  // A .robot file, or a folder of them: Robot Framework suites (agent/robot.ts), which also reads the
+  // .resource and YAML variable files they import, and nothing else.
+  if (isRobotSource(file)) return asSheetError(() => loadRobotCases(file));
   // Only sheet files: a typo or a hostile input can never make the agent read .env or a key file.
-  if (!SHEET_EXTENSIONS.includes(ext)) throw new SheetError(`the test case sheet must be a ${SHEET_EXTENSIONS.join(', ')} file, got ${file}`);
+  if (!SHEET_EXTENSIONS.includes(ext)) throw new SheetError(`the test cases must be a ${TEST_CASE_EXTENSIONS.join(', ')} file or a folder of .robot suites, got ${file}`);
   let size: number;
   try {
     size = statSync(file).size;

@@ -240,7 +240,7 @@ const SUMMARY = path.join(ROOT, "out", "summary.json");
 const INDEX = path.join(ROOT, "ui", "index.html");
 const HOST_CLASS = path.join(ROOT, "ui", "host-class.mjs");
 const PROTECTED_INPUTS = new Set(["endpoints.json", "demo-small.json", "local-shop.json"]);
-const IMPORT_TYPES = ["postman", "openapi", "curl", "har", "text"];
+const IMPORT_TYPES = ["postman", "openapi", "curl", "har", "text", "robot"];
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 // A text import makes up to 2 Claude calls of up to 3 minutes each.
 const IMPORT_TIMEOUT_MS = 7 * 60 * 1000;
@@ -623,7 +623,7 @@ async function sheetForRun(body, cfg, dir) {
       return { error: `test case sheet: ${err && err.message ? err.message : String(err)}` };
     }
     if (!sheet.cases.length) return { error: "test case sheet: no test cases found" };
-    const ext = sheet.format === "xlsx" ? ".xlsx" : sheet.format === "tsv" ? ".tsv" : ".csv";
+    const ext = sheet.format === "xlsx" ? ".xlsx" : sheet.format === "tsv" ? ".tsv" : sheet.format === "robot" ? ".robot" : ".csv";
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `test-cases${ext}`);
     fs.writeFileSync(file, data);
@@ -632,8 +632,8 @@ async function sheetForRun(body, cfg, dir) {
   if (cfg.testCases && typeof cfg.testCases.file === "string") {
     const file = path.resolve(INPUT_DIR, cfg.testCases.file);
     const rel = path.relative(INPUT_DIR, file);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || !tcMod.SHEET_EXTENSIONS.includes(path.extname(file).toLowerCase()) || !fs.existsSync(file)) {
-      return { error: "testCases.file must name a .csv, .tsv, .txt or .xlsx sheet in the input folder, or upload the sheet in Test cases" };
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || !tcMod.TEST_CASE_EXTENSIONS.includes(path.extname(file).toLowerCase()) || !fs.existsSync(file)) {
+      return { error: "testCases.file must name a .csv, .tsv, .txt or .xlsx sheet or a .robot suite in the input folder, or upload it in Test cases" };
     }
     return { args: ["--test-cases", path.relative(ROOT, file), ...modeArgs] };
   }

@@ -110,6 +110,7 @@ Check the install at any time with `npm run typecheck` and `npm run test:templat
 
 - **Importers:** OpenAPI or Swagger, Postman, cURL, HAR, and ticket text or a Confluence page link. Credentials are dropped on import, and nothing is dropped silently. See [Importers](#importers).
 - **Test case sheets:** already have manual test cases in CSV or Excel, or in Jira, Confluence, Xray or Zephyr Scale? The agent automates exactly those, one test per row, so every result maps back to the sheet. See [Test case sheets](#test-case-sheets).
+- **Robot Framework suites:** have API tests in Robot Framework with RequestsLibrary? Point the agent at the `.robot` files or their folder. Each Robot test becomes a Playwright (or Pactum) test with its own traceability row, and every Robot check is tracked as covered or not. See [Robot Framework suites](#robot-framework-suites).
 - **Real-world APIs:** nested paths with several ids, query parameters, per-endpoint headers, setup chains that create the data a test needs, and a profile block for environments, brands and regions (`--select env=staging,brand=alpha,region=eu`), so one export serves every combination.
 - **Auth:** fixed header, API key in the query string, cookie, or a login call that fetches a token (cached, refreshed once on 401), plus extra roles for permission tests (`[authz]`).
 
@@ -256,6 +257,7 @@ npm run -s import postman < collection.json
 | `openapi` | OpenAPI 3.x or Swagger 2.0, JSON or YAML. The body comes from the example, else from the schema's required fields |
 | `curl` | One or more curl commands pasted together |
 | `har` | A browser network capture (Save all as HAR). Requests are grouped by method and path, ids become `{id}` |
+| `robot` | A Robot Framework suite (RequestsLibrary, or the basics of RESTinstance). Every request its tests and keywords send becomes an endpoint; requests to the same route are merged, and the sample body comes from a test that expects success |
 | `text` | A Jira ticket or Confluence page, pasted as text, or a Confluence page link (read with the Jira and Confluence settings in `.env`, see Test cases from links). Claude extracts the endpoints (at most 2 calls, not counted in the run budget) |
 
 - **Nothing is dropped silently.** Every request becomes an endpoint or a skipped entry with a reason: another origin than the base URL (the most common origin), an unresolved variable in the URL (`{{baseUrl}}` with no value, `$VAR`), a non-JSON body, or a method other than GET, POST, PUT, PATCH, DELETE. In a HAR file, static assets, analytics and other origins are counted in one "filtered: not an API call" entry. From text, a base URL, path or body field that is not in the text is dropped.
@@ -489,6 +491,39 @@ and copy the full link), pages behind SSO-only Data Center sites that reject tok
 back to Xray or Zephyr test executions. Try it offline with `npm run mock:atlassian` (a fake Atlassian
 site with sample cases; it prints the `.env` lines to use).
 
+#### Robot Framework suites
+
+Already have API tests in Robot Framework? Give the agent the suite, and it writes a Playwright (or Pactum) test for each Robot test:
+
+```
+npm run agent -- input/my-api.json --test-cases tests/api/              # a folder of .robot files
+npm run agent -- input/my-api.json --test-cases tests/api/orders.robot  # one suite
+```
+
+Or set `"testCases": { "file": "suites/orders.robot", "mode": "sheet-only" }` in the input, or upload a `.robot` file in the UI's Test cases box. `sheet-only` converts just your tests; `sheet-plus-agent` adds the agent's own suggestions for what the suite misses. Try it on the sample: `npm run agent input/local-shop-robot.json` (12 Robot tests for the local shop).
+
+To see how your suites convert before any run (no model call, no request, nothing written): `npm run robot:preview -- tests/api/` (add `--full` for the steps, preconditions and test data). It reads the resource files too and lists every warning.
+
+How it works: the agent reads the suite without running it, and each Robot test (each row of a templated test) becomes one test case, exactly like a sheet row. Then the usual pipeline runs: probe, plan, the static gate, the run, traceability. So you get the same safety guard, cleanup, redaction and statuses, and a Robot check that the Playwright test does not assert shows up as **partially covered**, never as passed.
+
+| From the Robot test | Becomes |
+|---|---|
+| The test name | the title |
+| A tag `id:QA-T12` | the case ID (else `<SUITE>-<nn>`, plus `-<row>` for a template row) |
+| The request whose response the status check is about (`GET On Session`, `POST On Session`, `Get Request`, sessionless `GET`, RESTinstance `GET`) | the steps: method and path, query, headers (auth by name only), body |
+| Requests before it (a product created first) | the preconditions, with which value feeds the `{id}` in the path |
+| `expected_status=`, `Status Should Be`, `Should Be Equal As Strings  ${resp.status_code}  200`, `Request Should Be Successful` | the expected status |
+| `Should Be Equal`, `Dictionary Should Contain Key`, `Should Contain`, `Length Should Be`, `Validate Json By Schema File`, ... on the response | one expected-result line each (each one is a clause the coverage column tracks) |
+| A Jira key tag (`SHOP-21`) / `known-issue:SHOP-12` / `robot:skip` or `manual` / `documented-5xx` / `priority:High` | the Jira column / a known issue / manual / a documented 5xx / the priority |
+| A variable with no value in the files (`${PRODUCT_SKU}`) | a `[PRODUCT_SKU]` placeholder, filled per environment from the test data file (`--test-data`); without a value the case is skipped `MISSING_TEST_DATA` |
+
+- **What is read.** The `.robot` files, the `.resource` files they import (relative paths and `${CURDIR}`), and YAML variable files. Nothing else: a Python variable file is never run (its values become placeholders), and no other file type is opened. User keywords are expanded with their arguments, defaults, `RETURN` and embedded arguments. An uploaded file in the UI is read alone, so its resource keywords stay as text (the run says so); use the terminal with the folder for full suites.
+- **Secrets never leave the files.** Credential headers are named but never shown, variables named like a secret (`${API_TOKEN}`, `${PASSWORD}`) and `%{ENV}` values are never read or printed, credential fields in bodies become `<removed>`, and every literal credential value seen is scrubbed from the cases.
+- **Nothing is dropped silently.** A keyword the agent does not know (from a library or a resource it cannot read) is kept as text for the model and listed as a warning. FOR loops and IF blocks are read once (first branch) with a warning on the case. A Robot test that sends several requests in a row is planned around the one its status check is about; the later ones stay in the steps and in the expected result, so a missing check shows as partially covered.
+- **Not covered yet:** flows across several calls as one test (the `[flow]` type), Python variable files, other HTTP libraries than RequestsLibrary and the basics of RESTinstance (`GET`/`POST`, `Integer response status`, `String response body ...`).
+
+To import only the endpoints from a suite (no OpenAPI file), use the `robot` importer: `npm run -s import robot < tests/api/orders.robot`, or source **Robot Framework suite** in the UI's Import tab.
+
 ### Point it at another API
 
 Write an input file (or use the Build tab in the UI):
@@ -703,6 +738,7 @@ How to read it, before quoting it:
 | `npm run api:local:fixed` | Local shop API with the bugs fixed |
 | `npx tsx agent/try-one.ts <input> <endpointId>` | Plan and generate one endpoint |
 | `npm run -s import <type> < file` | Import endpoints from Postman, OpenAPI, cURL, HAR or text (see Importers) |
+| `npm run test:robot` | Robot Framework suites as test cases and as an endpoint import, offline: the file format, keywords, checks, tags, secrets, resource files, folders, and the sample suite |
 | `npm run test:importers` | Importer tests against `test-fixtures/importers/`, offline; the 2 live text-importer tests run only with `RUN_LIVE_CLAUDE_TESTS=1` and a model |
 | `npm run test:platform` | The parts that differ between macOS, Windows and Linux (how tools are started, paths) |
 | `npm run test:ui-layout` | Opens the UI in headless Chromium at 1920 to 390 px wide and at 125% and 150% zoom, with a long input name, base URL, `.env` variable and path, and checks the two columns never overlap, nothing sticks out of its card and the page never scrolls sideways (needs `npx playwright install chromium` once) |

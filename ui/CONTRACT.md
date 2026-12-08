@@ -437,7 +437,7 @@ keeps every gate rule of section 1. Allure results carry `caseId=<ID>` and `tag=
 Console, after the PROBING header lines:
 
 ```
-test cases: <n> from <file or link> (<csv|tsv|xlsx|jira|confluence|zephyr>, <mode>): <x> matched (<a> by the Endpoint column, <b> by the steps, <c> by the AI), <y> not matched
+test cases: <n> from <file or link> (<csv|tsv|xlsx|jira|confluence|zephyr|robot>, <mode>): <x> matched (<a> by the Endpoint column, <b> by the steps, <c> by the AI), <y> not matched
   sheet warning row <r>: <message>          (at most 20)
   not matched: <ID>: <reason>
 test cases: sheet-only, <k> endpoints with cases in scope: <ids>     (sheet-only only)
@@ -515,6 +515,20 @@ Safety: only the configured Atlassian site, the Confluence site and the Xray / Z
 followed; HTTPS unless loopback; 1000 cases, 100 per page, 10 MB per response, 2500 requests and 30 s per
 request; 429 and 503 retried 3 times after `Retry-After` (at most 60 s). Every message is redacted of the
 tokens, which are also removed from the test runner's and the model CLI's environment.
+
+### 15b. Test cases from Robot Framework suites (additive)
+
+`--test-cases` also takes a `.robot` file or a folder of them, and the input's `testCases.file` may name a
+`.robot` file. agent/robot.ts reads each suite (and the `.resource` and YAML variable files it imports,
+nothing else) without running it, and turns every Robot test, and every data row of a templated test, into
+one case that then goes through the sheet path unchanged. The console line reads
+`test cases: <n> from <file or folder> (robot, <mode>): ...`; `summary.testCases.format` is `"robot"`,
+`source` is null, and `columns` says where each field came from (`"Robot test name"`, ...). Case IDs come
+from an `id:<ID>` tag, else `<SUITE>-<nn>` (`-<row>` added for a template row).
+
+`POST /api/test-cases/preview` and `POST /api/run` accept a `.robot` upload (`name` ending in `.robot`);
+only that file is read, so keywords from its resource files stay as text with a warning. The run saves it
+as `runs/<id>/test-cases.robot`. `POST /api/import` accepts `type: "robot"` (agent/importers/robot.ts).
 
 ## 16. Statuses, skip reason codes and known issues (additive)
 

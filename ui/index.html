@@ -611,6 +611,7 @@
                 <option value="curl">cURL commands</option>
                 <option value="har">HAR (browser capture)</option>
                 <option value="text">Jira / Confluence text</option>
+                <option value="robot">Robot Framework suite (.robot)</option>
               </select>
             </div>
             <div id="impHint" class="hint"></div>
@@ -692,7 +693,7 @@
             <div class="tc-box" id="tcBox">
               <div class="hint" style="margin:0 0 10px">Turn your manual test case sheet into tests, one per row named <code>[ID] Title</code>. Columns are matched by name: ID, Title, Steps, Expected Result.</div>
               <div class="tc-actions">
-                <label class="btn btn-ghost btn-sm" style="cursor:pointer">Upload CSV or Excel<input id="tcFile" type="file" accept=".csv,.tsv,.txt,.xlsx" class="hidden"></label>
+                <label class="btn btn-ghost btn-sm" style="cursor:pointer">Upload CSV, Excel or Robot<input id="tcFile" type="file" accept=".csv,.tsv,.txt,.xlsx,.robot" class="hidden"></label>
                 <button id="tcPasteBtn" class="link-btn" type="button">Paste instead</button>
                 <button id="tcLinkBtn" class="link-btn" type="button">Jira or Confluence link</button>
                 <a id="tcTemplate" class="link-btn" href="/api/test-cases/template" download="test-cases-template.csv">Template CSV</a>
@@ -2373,6 +2374,7 @@
     openapi: { hint: "Paste an OpenAPI 3.x or Swagger 2.0 document (JSON or YAML), or upload it.", accept: ".json,.yaml,.yml", placeholder: "openapi: 3.0.3\ninfo: ...\nservers: ...\npaths: ..." },
     curl: { hint: "Paste one or more curl commands. Line continuations are fine.", accept: ".txt,.sh", placeholder: "curl -X POST https://api.example.com/orders -H 'Content-Type: application/json' -d '{\"sku\": \"A1\"}'" },
     har: { hint: "Upload a HAR file from the browser network tab (Save all as HAR). Only API calls are kept.", accept: ".har,.json", placeholder: "Paste HAR JSON, or upload the .har file" },
+    robot: { hint: "Paste or upload a Robot Framework suite that uses RequestsLibrary. Its requests become the endpoints; credentials are dropped. To convert its tests to Playwright, upload the same file in Test cases.", accept: ".robot,.resource", placeholder: "*** Settings ***\nLibrary    RequestsLibrary\n\n*** Test Cases ***\nList products\n    Create Session    api    https://api.example.com\n    ${resp}=    GET On Session    api    /products\n    Status Should Be    200    ${resp}" },
     text: { hint: "Paste a Confluence page link, or the text of a Jira ticket or Confluence page that describes the endpoints. A link is read with your Jira and Confluence settings. The model reads the text (up to 2 calls, not counted in the run budget) and keeps only what it states.", accept: "", placeholder: "https://your-team.atlassian.net/wiki/spaces/API/pages/12345/API+reference\nor: GET /orders lists orders. POST /orders creates one with sku and quantity (needs a token)..." },
   };
   function formatSize(bytes) { return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
