@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -307,6 +308,17 @@ async function main() {
     // %{LOCAL_API_AUTH_VALUE} is never read from this process's environment.
     process.env.LOCAL_API_AUTH_VALUE = 'Bearer local-shop-demo-token';
     assert.ok(!allText(loadRobotCases('input/local-shop-robot')).includes('local-shop-demo-token'));
+  });
+
+  await check('npm run robot:preview prints the cases and warnings without any request', () => {
+    const r = spawnSync(process.execPath, [join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'agent/robot-preview.ts', 'input/local-shop-robot', '--full'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^12 test case\(s\) from input\/local-shop-robot: 1 manual, 0 without a recognised request, 0 warning\(s\)/);
+    assert.match(r.stdout, /RF-005  View one product\n  request:  GET \/products\/\{id\}/);
+    assert.match(r.stdout, /preconditions:\n    First the Robot test sends POST \/products/);
+    const bad = spawnSync(process.execPath, [join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'agent/robot-preview.ts', 'nope.robot'], { encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /robot preview FAILED cannot read nope\.robot/);
   });
 
   console.log(`${passed} passed, ${failed} failed`);

@@ -502,6 +502,8 @@ npm run agent -- input/my-api.json --test-cases tests/api/orders.robot  # one su
 
 Or set `"testCases": { "file": "suites/orders.robot", "mode": "sheet-only" }` in the input, or upload a `.robot` file in the UI's Test cases box. `sheet-only` converts just your tests; `sheet-plus-agent` adds the agent's own suggestions for what the suite misses. Try it on the sample: `npm run agent input/local-shop-robot.json` (12 Robot tests for the local shop).
 
+To see how your suites convert before any run (no model call, no request, nothing written): `npm run robot:preview -- tests/api/` (add `--full` for the steps, preconditions and test data). It reads the resource files too and lists every warning.
+
 How it works: the agent reads the suite without running it, and each Robot test (each row of a templated test) becomes one test case, exactly like a sheet row. Then the usual pipeline runs: probe, plan, the static gate, the run, traceability. So you get the same safety guard, cleanup, redaction and statuses, and a Robot check that the Playwright test does not assert shows up as **partially covered**, never as passed.
 
 | From the Robot test | Becomes |
