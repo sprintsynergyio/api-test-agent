@@ -1,0 +1,6 @@
+# YAML variable file: read as data.
+BRAND: alpha
+DEFAULT_CATEGORY: kitchen
+GUEST_HEADERS:
+  X-Brand: alpha
+CLIENT_SECRET: yaml-only-secret-value-4242

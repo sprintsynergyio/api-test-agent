@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseExpectedStatus } from './expected';
-import { importRobot } from './importers/robot';
+import { importRobot, importRobotPath } from './importers/robot';
 import { sheetStatusDecision } from './plan';
 import { parseSuiteText, robotRequests, robotSheet, splitRow, loadRobotCases, _internal } from './robot';
+import { readPythonVariables } from './robot-pyvars';
 import { loadSheetFile, matchExplicit, parseSheet, prepareSheetCases, SheetError, type ParsedSheet, type SheetCase } from './test-cases';
 
 // npm run test:robot: Robot Framework suites as a test case source (agent/robot.ts) and as an endpoint
@@ -119,7 +120,7 @@ async function main() {
   });
   await check('body checks become one expected-result line each', () => {
     const c = caseOf(lines('Checks', '    ${r}=    GET On Session    api    /products/7', '    ${json}=    Set Variable    ${r.json()}', '    Should Be Equal    ${json[\'name\']}    Mug', '    Should Be Equal As Numbers    ${r.json()}[price]    199', '    Dictionary Should Contain Key    ${json}    id', '    Should Contain    ${r.text}    Mug', '    Length Should Be    ${json[\'tags\']}    2', '    Should Be Equal    ${r.headers[\'Content-Type\']}    application/json', '    Validate Json By Schema File    ${json}    schemas/product.json'));
-    assert.deepEqual(c.expected.split('\n'), ['Status 2xx (any success status; RequestsLibrary fails the Robot test on an error status)', 'body.name is "Mug"', 'body.price is 199', 'the response body has the field "id"', 'the response body text contains "Mug"', 'body.tags has length 2', 'the Content-Type header is "application/json"', 'the response body matches the JSON schema schemas/product.json']);
+    assert.deepEqual(c.expected.split('\n'), ['Status 2xx (any success status)', 'body.name is "Mug"', 'body.price is 199', 'the response body has the field "id"', 'the response body text contains "Mug"', 'body.tags has length 2', 'the Content-Type header is "application/json"', 'the response body matches the JSON schema schemas/product.json']);
     // body.price is 199 is a value, never a status: the status stays the probe's 2xx.
     assert.deepEqual(sheetStatusDecision(c.expected, { status: 200, usable: true }), { status: '200' });
   });
@@ -229,7 +230,7 @@ async function main() {
       const text = allText(s);
       for (const secret of ['rsrc-token-31337', 'yaml-secret-1234567', 'top-secret-env-file-value']) assert.ok(!text.includes(secret), `${secret} leaked`);
       const w = s.warnings.map((x) => x.message).join('\n');
-      assert.match(w, /Variables \.\.\/vars\/env\.py is a Python file and is never run/);
+      assert.match(w, /Variables \.\.\/vars\/env\.py not read \(file not found\); its values become \[NAME\] placeholders/);
       assert.match(w, /duplicate ID "DUP"/);
       assert.match(w, /no HTTP request found/);
     });
@@ -283,6 +284,33 @@ async function main() {
     assert.ok(r.skipped.some((x) => /POST \S*\/products\/import/.test(x.item)));
     assert.ok(!JSON.stringify(r).includes('local-shop-demo-token'));
   });
+  await check('import from a path: resource keywords and variable files are read, one endpoint per route whatever the placeholder name, no secret', () => {
+    // Piped text is that one file: the requests inside resource keywords are not expanded.
+    const piped = importRobot(readFileSync('test-fixtures/robot/suites/01_products.robot', 'utf8'));
+    assert.ok(piped.input.endpoints.some((e) => e.path === '/products/{value}'));
+    const r = importRobotPath('test-fixtures/robot/suites');
+    assert.equal(r.input.baseUrl, 'http://localhost:4000');
+    const keys = r.input.endpoints.map((e) => `${e.method} ${e.path}`).sort();
+    assert.deepEqual(keys, ['DELETE /products/{id}', 'GET /maintenance', 'GET /products', 'GET /products/{id}', 'GET /users/{id}', 'POST /auth/register', 'POST /products', 'PUT /products/{id}']);
+    const byKey = Object.fromEntries(r.input.endpoints.map((e) => [`${e.method} ${e.path}`, e]));
+    assert.equal(byKey['GET /users/{id}'].setup && 'endpointId' in byKey['GET /users/{id}'].setup ? byKey['GET /users/{id}'].setup.endpointId : null, 'post-auth-register');
+    assert.ok(r.warnings.some((w) => /qa\.py: 1 value\(s\) are not plain values .*TODAY/.test(w)));
+    assert.ok(r.warnings.some((w) => /notes\.txt not read/.test(w)));
+    assert.equal(r.warnings.filter((w) => /get_variables/.test(w)).length, 1, 'a warning from a shared file is listed once');
+    const json = JSON.stringify(r);
+    for (const secret of ['Sup3rSecretPw!', 'literal-api-key-123456', 'rest-literal-token-998877', 'Robot-Pass-2026!', 'yaml-only-secret-value-4242']) assert.ok(!json.includes(secret), secret);
+    // The same through the CLI, and a path for another type is refused.
+    const tsx = join('node_modules', 'tsx', 'dist', 'cli.mjs');
+    const cli = spawnSync(process.execPath, [tsx, 'agent/import.ts', 'robot', 'input/local-shop-robot'], { encoding: 'utf8' });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.deepEqual(JSON.parse(cli.stdout).input.endpoints.map((e: { method: string; path: string }) => `${e.method} ${e.path}`).sort(), ['DELETE /products/{id}', 'GET /products', 'GET /products/{id}', 'POST /products', 'PUT /products/{id}']);
+    const other = spawnSync(process.execPath, [tsx, 'agent/import.ts', 'openapi', 'x.yaml'], { encoding: 'utf8' });
+    assert.equal(other.status, 1);
+    assert.match(other.stderr, /a path argument is read only by the robot importer/);
+    const missing = spawnSync(process.execPath, [tsx, 'agent/import.ts', 'robot', 'nope'], { encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /import FAILED cannot read nope/);
+  });
   await check('import: a suite with no base URL value and no requests', () => {
     const r = importRobot(lines('*** Test Cases ***', 'One', '    Create Session    api    ${BASE_URL}', '    ${x}=    GET On Session    api    /health'));
     assert.equal(r.input.baseUrl, '');
@@ -293,13 +321,106 @@ async function main() {
     assert.equal(reqs.requests[0].url, 'https://h.test/a?b=1');
   });
 
+  // ---------- Python variable files (agent/robot-pyvars.ts) ----------
+  await check('Python variable files: plain values, f-strings, + and names read earlier; nothing is run', () => {
+    const r = readPythonVariables(lines(
+      'import os',
+      'ENV = "qa"',
+      "BASE = f'https://api.{ENV}.example.test'",
+      'PREFIX = "/api/" + "v2"',
+      'N = 3 + 4',
+      'NEG = -1.5',
+      'FLAGS = (True, False, None)',
+      'BRANDS = [',
+      '    "alpha",  # first',
+      "    'beta',",
+      ']',
+      'HEADERS = {"X-Brand": "alpha", 2: "two"}',
+      'RAW = r"C:\\tmp\\${x}"',
+      'LONG = """one',
+      'two"""',
+      'JOINED = "a" "b"',
+      'TYPED: str = "yes"',
+      '_HIDDEN = 1',
+      'CALL = make_value()',
+      'EXPR = ENV.upper()',
+      'UNKNOWN = OTHER',
+      'MIXED = "a" + 1',
+      'FSTR = f"{ENV!r}"',
+      'def get_variables():',
+      '    INSIDE = 1',
+      '    return {}',
+    ));
+    // Strings come back as Robot cells: \ and ${ are escaped so robot.ts reads them literally.
+    assert.deepEqual(r.values, { ENV: 'qa', BASE: 'https://api.qa.example.test', PREFIX: '/api/v2', N: 7, NEG: -1.5, FLAGS: [true, false, null], BRANDS: ['alpha', 'beta'], HEADERS: { 'X-Brand': 'alpha', '2': 'two' }, RAW: 'C:\\\\tmp\\\\\\${x}', LONG: 'one\ntwo', JOINED: 'ab', TYPED: 'yes' });
+    assert.deepEqual([...r.notRead].sort(), ['CALL', 'EXPR', 'FSTR', 'MIXED', 'UNKNOWN']);
+    assert.equal(r.hasGetVariables, true);
+  });
+  await check('Python variable files: os.getenv and os.environ become %{NAME}, never read', () => {
+    process.env.ROBOT_PY_SECRET = 'must-never-be-read-1234';
+    const r = readPythonVariables(lines('import os', 'A = os.getenv("SHOP_URL", "http://localhost:4000")', "B = os.environ.get('ROBOT_PY_SECRET')", 'C = os.environ["SHOP_ENV"]', 'D = os.getenv("X", None)', 'E = os.path.join("a", "b")'));
+    assert.deepEqual(r.values, { A: '%{SHOP_URL=http://localhost:4000}', B: '%{ROBOT_PY_SECRET}', C: '%{SHOP_ENV}', D: '%{X}' });
+    assert.deepEqual(r.notRead, ['E']);
+    assert.ok(!JSON.stringify(r).includes('must-never-be-read-1234'));
+    delete process.env.ROBOT_PY_SECRET;
+  });
+  await check('Python variable files in a suite: values used, literal path kept, secrets removed, values not read become placeholders', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ata-robot-py-'));
+    try {
+      writeFileSync(join(dir, 'env.py'), lines('import os', 'BASE_URL = os.getenv("SHOP_URL", "http://localhost:4000")', 'API_TOKEN = "py-literal-token-5555"', 'SKU = "FL-" + "1001"', 'RAW_PATH = r"/files/${x}"', 'STAMP = time.time()'));
+      writeFileSync(join(dir, 's.robot'), lines('*** Settings ***', 'Library    RequestsLibrary', 'Variables    env.py', '*** Test Cases ***', 'By sku', '    ${r}=    GET    ${BASE_URL}/products/${SKU}?t=${STAMP}    headers={"Authorization": "Bearer ${API_TOKEN}"}', '    Status Should Be    200    ${r}', 'Raw path', '    ${r}=    GET    ${BASE_URL}${RAW_PATH}    expected_status=200'));
+      const s = loadRobotCases(join(dir, 's.robot'));
+      assert.match(s.cases[0].steps, /^GET \/products\/FL-1001\?t=\[STAMP\]\nHeaders: the auth credentials of the session are sent/);
+      // ${x} inside a Python string is text, not a Robot variable.
+      assert.match(s.cases[1].steps, /^GET \/files\/\$\{x\}/);
+      assert.ok(!allText(s).includes('py-literal-token-5555'));
+      assert.ok(s.warnings.some((w) => /env\.py: 1 value\(s\) are not plain values and were not read \(the file is never run\): STAMP/.test(w.message)));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ---------- the feature suites (test-fixtures/robot/) ----------
+  await check('the feature suites test-fixtures/robot/suites: IDs, conversions and warnings', () => {
+    process.env.LOCAL_API_AUTH_VALUE = 'Bearer local-shop-demo-token';
+    const s = loadRobotCases('test-fixtures/robot/suites');
+    assert.deepEqual(s.cases.map((c) => c.id), ['FX-001', 'FX-002', 'FX-003', 'FX-004', 'FX-005', 'FX-006', 'FX-007', 'FX-020-1', 'FX-020-2', 'FX-021', 'FX-022', 'FX-023', 'TAGS-AND-TEMPLATES-05', 'TAGS-AND-TEMPLATES-06', 'FX-030', 'FX-031', 'FX-032', 'FX-033', 'FX-040', 'FX-041', 'FX-042', 'FX-043', 'FX-044', 'FX-045', 'FX-050']);
+    const by = Object.fromEntries(s.cases.map((c) => [c.id, c]));
+    const first = (id: string) => by[id].steps.split('\n')[0];
+    assert.equal(first('FX-003'), 'GET /products/{id}');
+    assert.match(by['FX-003'].preconditions, /\{id\} comes from its body\.id/);
+    assert.equal(by['FX-004'].expected, 'Status 2xx (any success status)\nbody.price is 30');
+    assert.equal(first('FX-005'), 'GET /products/999999');
+    assert.equal(by['FX-007'].expected, 'Status 401');
+    assert.match(by['FX-007'].steps, /Headers: X-Brand: alpha; sent without auth credentials/);
+    assert.equal(by['FX-020-2'].testData, '{"name":"Bad Price","price":"-5","category":"kitchen","inStock":true}');
+    assert.equal(by['FX-021'].knownIssue, 'SHOP-77');
+    assert.equal(by['FX-022'].automation, 'Manual: the Robot test is tagged manual');
+    assert.equal(by['FX-023'].documented5xx, 'Robot tag documented-5xx');
+    assert.equal(by['FX-030'].expected, 'Status 200\nbody.email is "robot.user@example.com"');
+    assert.match(by['FX-030'].preconditions, /POST \/auth\/register; Headers: X-Brand: alpha; JSON body: \{"email":"robot\.user@example\.com","password":"<removed>","name":"QA User"\} \(\{id\} comes from its body\.user\.id\)/);
+    assert.equal(first('FX-031'), 'GET /products/[PRODUCT_ID]');
+    assert.match(by['FX-033'].steps, /- Log In As Admin  <removed>  <removed>/);
+    assert.equal(first('FX-041'), 'GET /products/1');
+    assert.doesNotMatch(by['FX-041'].steps, /auth/);
+    assert.match(by['FX-042'].expected, /On the DELETE \/products\/\{id\} response: Status 204\nOn the GET \/products\/\{id\} response: Status 404/);
+    assert.equal(by['FX-044'].method, '');
+    assert.equal(by['FX-050'].expected, 'Status 200\nbody.name is a string');
+    const text = allText(s);
+    for (const secret of ['local-shop-demo-token', 'literal-api-key-123456', 'Sup3rSecretPw!', 'rest-literal-token-998877', 'yaml-only-secret-value-4242', 'Robot-Pass-2026!', 'not a Robot resource file']) assert.ok(!text.includes(secret), `${secret} leaked`);
+    const w = s.warnings.map((x) => x.message);
+    assert.equal(w.filter((m) => /qa\.py: 1 value\(s\) are not plain values/.test(m)).length, 1, 'a shared resource warns once');
+    assert.ok(w.some((m) => /Resource \.\.\/notes\.txt not read \(only \.robot, \.resource, \.yaml, \.yml, \.py files are read\)/.test(m)));
+    assert.equal(s.warnings.length, 11);
+  });
+
   // ---------- the sample suite ----------
   await check('the sample suite input/local-shop-robot: 12 cases with their IDs and expected results', () => {
     const s = loadRobotCases('input/local-shop-robot');
     assert.deepEqual(s.cases.map((c) => c.id), ['RF-001', 'RF-002', 'RF-003', 'RF-004', 'RF-005', 'RF-006', 'RF-007', 'RF-008', 'PRODUCTS-09-1', 'PRODUCTS-09-2', 'RF-010', 'RF-011']);
     const by = Object.fromEntries(s.cases.map((c) => [c.id, c]));
     assert.equal(by['RF-004'].expected, 'Status 401');
-    assert.match(by['RF-004'].steps, /no auth credentials are sent/);
+    assert.match(by['RF-004'].steps, /Headers: sent without auth credentials/);
     assert.match(by['RF-005'].preconditions, /\{id\} comes from its body\.id/);
     assert.equal(by['RF-007'].expected, 'Status 2xx (any success status)\nbody.price is 15');
     assert.equal(by['RF-008'].expected, 'Status 401');

@@ -1,0 +1,6 @@
+{
+  "environment": "local",
+  "values": {
+    "PRODUCT_ID": "1"
+  }
+}
