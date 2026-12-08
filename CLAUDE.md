@@ -295,7 +295,7 @@ Output goes to `eval-results/<timestamp>/` (gitignored; not under `out/`, which 
 7. Refused: `npm run agent` on a temp copy of `input/local-shop.json` with `baseUrl` `https://api.example.com`: `REFUSED: api.example.com looks like a production host. ...`, status "refused", `requestsSent` 0, exit 2 (rule 5).
 8. Read-only: Tab 1 `LOG_REQUESTS=1 npm run api:local`, then `AGENT_FORCE_PRODUCTION=1 npm run agent` on a temp copy of `input/local-shop.json` with `"allowProduction": true`: only list-products runs, the other 4 print `SKIPPED read-only mode` and have `skippedReason`, the API log shows no POST, PUT, PATCH or DELETE, and `requestsSent` equals the number of requests in the log.
 9. Hosted: `HOSTED=1 UI_USERS=demo:<hash> ANTHROPIC_API_KEY=<key> npm run ui`, sign in, run `input/local-shop.json`: `REFUSED: localhost is a local or private address ...`, and `LOG_REQUESTS=1 npm run api:local` shows no request. Then a public non-production host runs; `HOST=0.0.0.0 npm run ui` without `HOSTED` exits 1.
-10. Paste raw command output in your reply, not a summary. Commit after each verified change on branch `main` (`git status` first, rule 10). Pushing to `origin main` is allowed. Never force push.
+10. Paste raw command output in your reply, not a summary. Work on a branch made from an up-to-date `main` (`fix/...`, `feat/...`, `docs/...`), never on `main` itself. Commit after each verified change on that branch (`git status` first, rule 10), push the branch and open a pull request against `main`. Never commit to, push to or merge into `main`: the maintainer reviews the PR and merges it with "Create a merge commit". Never force push.
 
 ## Known environment notes
 
