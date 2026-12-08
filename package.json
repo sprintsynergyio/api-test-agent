@@ -103,7 +103,8 @@
     "test:ui-atlassian": "node ui/atlassian.test.mjs",
     "mock:atlassian": "node scripts/mock-atlassian.mjs",
     "test:e2e": "node scripts/e2e-fake.mjs",
-    "test:npm-audit": "tsx agent/npm-audit.test.ts"
+    "test:npm-audit": "tsx agent/npm-audit.test.ts",
+    "test:robot": "tsx agent/robot.test.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",

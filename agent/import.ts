@@ -4,6 +4,7 @@ import { importCurl } from './importers/curl';
 import { importHar } from './importers/har';
 import { importOpenApi } from './importers/openapi';
 import { importPostman } from './importers/postman';
+import { importRobot } from './importers/robot';
 import { importText } from './importers/text';
 
 // Usage: npm run -s import <type> < source-file
@@ -17,6 +18,7 @@ const IMPORTERS: Record<string, (content: string) => ImportResult | Promise<Impo
   curl: importCurl,
   har: importHar,
   text: importText,
+  robot: importRobot,
 };
 
 async function main() {

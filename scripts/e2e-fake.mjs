@@ -38,6 +38,12 @@ const INPUTS = [
   // The sample sheet as a Confluence table, read live through a link (scripts/mock-atlassian.mjs). Its
   // export is not installed again: the two runs above already prove the exported projects.
   { input: "input/local-shop.json", framework: "playwright", sheet: "sheet-only", confluence: true, noExport: true },
+  // Robot Framework suites as the test cases (agent/robot.ts): the sample suite, then the same folder for
+  // Pactum with agent suggestions. Each Robot test is one case; the export runs against the fixed API.
+  // They run before the inputs below, which change a seed product (TC-307 renames product 1), because
+  // the fake model writes its [schema] test from the first product the probe saw.
+  { input: "input/local-shop-robot.json", framework: "playwright", robot: "sheet-only" },
+  { input: "input/local-shop-pactum.json", framework: "pactum", robot: "sheet-plus-agent", noExport: true, args: ["--test-cases", path.join("input", "local-shop-robot"), "--test-cases-mode", "sheet-plus-agent"] },
   // Statuses beyond passed / failed (input/local-shop-statuses-test-cases.csv with the test data file
   // input/local-shop-test-data.json): a Known issue on the planted delete-no-auth bug, a Known issue on a
   // bug that does not exist (unexpected pass), a placeholder with no test data, a manual case and Required
@@ -56,6 +62,31 @@ const INPUTS = [
   { input: "input/local-shop-setup.json", framework: "playwright", setupChains: true },
   { input: "input/local-shop-setup-pactum.json", framework: "pactum", setupChains: true },
 ];
+
+// The sample Robot suite (input/local-shop-robot/) against the planted bugs: RF-008 hits delete-no-auth,
+// RF-010 is tagged robot:skip, RF-011 posts to a route this API does not have.
+const ROBOT_STATUS = { "RF-008": "failed", "RF-010": "manual", "RF-011": "not automated" };
+const ROBOT_IDS = ["RF-001", "RF-002", "RF-003", "RF-004", "RF-005", "RF-006", "RF-007", "RF-008", "PRODUCTS-09-1", "PRODUCTS-09-2", "RF-010", "RF-011"];
+
+function checkRobotRun(label, summary, mode) {
+  const t = summary.testCases;
+  check(Boolean(t) && t.format === "robot" && t.mode === mode && t.rows === 12 && t.source === null, `${label}: summary.testCases is the 12 Robot tests, format robot, ${mode}`);
+  if (!t) return;
+  const got = Object.fromEntries((t.cases || []).map((c) => [c.id, c.status]));
+  check(JSON.stringify((t.cases || []).map((c) => c.id)) === JSON.stringify(ROBOT_IDS), `${label}: one case per Robot test and template row, in suite order (${Object.keys(got).join(", ")})`);
+  for (const [id, status] of Object.entries(ROBOT_STATUS)) check(got[id] === status, `${label}: ${id} is ${status} (got ${got[id]})`);
+  const rest = ROBOT_IDS.filter((id) => !(id in ROBOT_STATUS));
+  check(rest.every((id) => got[id] === "passed" || got[id] === "partially covered"), `${label}: every other Robot test passed (${rest.filter((id) => got[id] !== "passed" && got[id] !== "partially covered").map((id) => `${id} ${got[id]}`).join(", ") || "all"})`);
+  check(mode === "sheet-only" ? t.agentSuggestions === 0 : t.agentSuggestions > 0, `${label}: agent suggestions ${mode === "sheet-only" ? "off" : "on"} (${t.agentSuggestions})`);
+  const findings = summary.findings || [];
+  check(findings.some((f) => /RF-008/.test(f.testTitle) && f.classification === "suspected API finding"), `${label}: RF-008 is a suspected API finding (the planted delete-no-auth bug)`);
+  const csv = fs.readFileSync(path.join(ROOT, "out", "traceability.csv"), "utf8");
+  check(csv.includes("\r\nRF-001,List all products,list-products,") && csv.includes("PRODUCTS-09-2,Invalid prices are rejected (-5),create-product,"), `${label}: out/traceability.csv has a row per Robot test`);
+  const outputs = ["out/summary.json", "out/traceability.csv"].map((f) => fs.readFileSync(path.join(ROOT, f), "utf8")).join("\n") + fs.readdirSync(path.join(ROOT, "generated")).filter((f) => f.endsWith(".ts")).map((f) => fs.readFileSync(path.join(ROOT, "generated", f), "utf8")).join("\n");
+  check(!outputs.includes(TOKEN.replace(/^Bearer /, "")), `${label}: the auth token is in no summary, traceability file or generated spec`);
+  const contract = spawnSync(process.execPath, [tsxEntry(), "agent/check-contract.ts"], { cwd: ROOT, encoding: "utf8" });
+  check(contract.status === 0, `${label}: contract check passes (${(contract.stdout + contract.stderr).trim().split("\n").pop()})`);
+}
 
 function checkSetupRun(label, summary) {
   const endpoints = summary.endpoints || [];
@@ -247,7 +278,7 @@ const exported = [];
 try {
   api = await startApi(false);
   atlassian = await startAtlassian();
-  for (const { input, framework, sheet, args: given = [], confluence, noExport, statuses, probes, clients, setupChains } of INPUTS) {
+  for (const { input, framework, sheet, args: given = [], confluence, noExport, statuses, probes, clients, setupChains, robot } of INPUTS) {
     const env = { ...process.env, FAKE_MODEL: "1", LOCAL_API_AUTH_VALUE: TOKEN };
     const args = confluence ? ["--test-cases", `${atlassian.url}/wiki/spaces/QA/pages/${CONFLUENCE_PAGE_ID}/Local+shop+API+test+cases`, "--test-cases-mode", sheet] : given;
     if (confluence) Object.assign(env, atlassian.env);
@@ -266,6 +297,7 @@ try {
     if (setupChains) checkSetupRun(`${input} (setup chains)`, summary);
     if (probes) checkProbesRun(`${input} (probes)`, summary);
     else if (statuses) checkStatusesRun(`${input} (statuses)`, summary);
+    else if (robot) checkRobotRun(`${input} (Robot suite, ${robot})`, summary, robot);
     else if (sheet) checkSheetRun(`${input} (${confluence ? "Confluence link, " : ""}${sheet})`, summary, sheet, confluence ? "confluence" : null);
     else check(summary.testCases === null, `${input}: no test case sheet, summary.testCases is null`);
     if (clients) checkClientsRun(`${input} (clients layout)`, summary);
@@ -322,7 +354,7 @@ try {
       }
     }
     if (summary.framework?.dir && !noExport && !statuses && !probes) {
-      const copy = fs.mkdtempSync(path.join(os.tmpdir(), `ata-e2e-${framework}${sheet ? "-sheet" : ""}-`));
+      const copy = fs.mkdtempSync(path.join(os.tmpdir(), `ata-e2e-${framework}${sheet ? "-sheet" : robot ? "-robot" : ""}-`));
       fs.cpSync(path.resolve(ROOT, summary.framework.dir), copy, { recursive: true });
       exported.push({ input, framework, dir: copy });
     }

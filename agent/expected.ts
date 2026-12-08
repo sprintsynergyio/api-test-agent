@@ -30,9 +30,18 @@ function rangesIn(text: string): string[] {
 // "Response is 400 or 404 JSON error, not 500 or 502" -> expects [400, 404], forbids [500, 502].
 // A negation word rules out every code after it up to the end of its clause (a comma, semicolon,
 // period, line break, bracket or "but"); codes before it in the same clause are still expected.
+// A number compared with a response field is a value, not a status: "body.price is 199", "response.total
+// equals 250", "body.items has length 404". The field path starts with body or response and has at least
+// one .field or [index]; a path ending in status, status_code or statusCode is still the status.
+const FIELD_VALUE = /\b(?:body|response)((?:\.[A-Za-z_][\w-]*|\[[^\]\n]*\])+)(\s+(?:is not|is|equals?|equal to|has length|has|contains|does not contain|matches|>=|<=|==|=|:)\s+(?:the value\s+)?)("?)(-?[\d.]+)/gi;
+
+function maskFieldValues(text: string): string {
+  return text.replace(FIELD_VALUE, (m, path: string, verb: string, q: string, num: string) => (/(?:^|\.)(?:status|status_code|statusCode)$/i.test(path) ? m : `body${path}${verb}${q}${num.replace(/\d/g, '#')}`));
+}
+
 export function parseExpectedStatus(text: string): ExpectedStatus {
   const out: ExpectedStatus = { expects: [], forbids: [], expectsRanges: [], forbidsRanges: [] };
-  const cleaned = String(text ?? '').replace(REASON_PHRASES, (m) => m.replace(/\s+/g, '_'));
+  const cleaned = maskFieldValues(String(text ?? '')).replace(REASON_PHRASES, (m) => m.replace(/\s+/g, '_'));
   for (const clause of cleaned.split(/[,;.\n()[\]]|\bbut\b|\bhowever\b/i)) {
     const neg = clause.search(NEGATION);
     const before = neg < 0 ? clause : clause.slice(0, neg);

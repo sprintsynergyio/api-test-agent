@@ -131,7 +131,7 @@ async function main() {
     await check("TC-050: a .pdf uploaded as the test case sheet is refused by its file type", async () => {
       await page.setInputFiles("#tcFile", { name: "report.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 fake pdf bytes") });
       await page.waitForFunction(() => !document.getElementById("tcErr").classList.contains("hidden"));
-      assert.match(await page.textContent("#tcErr"), /report\.pdf is not a test case sheet: upload a \.csv, \.tsv, \.txt, \.xlsx file/);
+      assert.match(await page.textContent("#tcErr"), /report\.pdf is not a test case sheet: upload a \.csv, \.tsv, \.txt, \.xlsx, \.robot file/);
     });
 
     await check("the page threw no script errors", async () => {

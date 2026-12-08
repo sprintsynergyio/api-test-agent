@@ -76,6 +76,7 @@ jobs:
       - run: npm run test:ui-page
       - run: npm run test:checkpoint
       - run: npm run test:test-cases
+      - run: npm run test:robot
       - run: npm run test:atlassian
       - run: npm run test:setup-chains
       - run: npm run test:ui-atlassian
@@ -162,6 +163,7 @@ jobs:
           Run 'test:ui-smoke'
           Run 'test:ui'
           Run 'test:test-cases'
+          Run 'test:robot'
           Run 'test:atlassian'
           Run 'test:setup-chains'
           Run 'test:ui-atlassian'
