@@ -44,6 +44,10 @@ const INPUTS = [
   // the fake model writes its [schema] test from the first product the probe saw.
   { input: "input/local-shop-robot.json", framework: "playwright", robot: "sheet-only" },
   { input: "input/local-shop-pactum.json", framework: "pactum", robot: "sheet-plus-agent", noExport: true, args: ["--test-cases", path.join("input", "local-shop-robot"), "--test-cases-mode", "sheet-plus-agent"] },
+  // The feature suites (test-fixtures/robot/suites): Python and YAML variable files, a resource with
+  // keywords, tags, templates, secrets, a placeholder filled from the test data file, old keywords,
+  // RESTinstance, loops and a refused resource file.
+  { input: "input/local-shop-robot-features.json", framework: "playwright", robotFeatures: true, noExport: true },
   // Statuses beyond passed / failed (input/local-shop-statuses-test-cases.csv with the test data file
   // input/local-shop-test-data.json): a Known issue on the planted delete-no-auth bug, a Known issue on a
   // bug that does not exist (unexpected pass), a placeholder with no test data, a manual case and Required
@@ -67,6 +71,25 @@ const INPUTS = [
 // RF-010 is tagged robot:skip, RF-011 posts to a route this API does not have.
 const ROBOT_STATUS = { "RF-008": "failed", "RF-010": "manual", "RF-011": "not automated" };
 const ROBOT_IDS = ["RF-001", "RF-002", "RF-003", "RF-004", "RF-005", "RF-006", "RF-007", "RF-008", "PRODUCTS-09-1", "PRODUCTS-09-2", "RF-010", "RF-011"];
+
+const FEATURE_STATUS = { "FX-007": ["failed"], "FX-021": ["unexpected pass", "known issue"], "FX-022": ["manual"], "FX-023": ["not automated"], "FX-044": ["not automated"] };
+
+function checkRobotFeatures(label, summary) {
+  const t = summary.testCases;
+  check(Boolean(t) && t.format === "robot" && t.rows === 25 && t.mode === "sheet-only", `${label}: the 25 Robot feature tests, format robot, sheet-only`);
+  if (!t) return;
+  const got = Object.fromEntries((t.cases || []).map((c) => [c.id, c.status]));
+  for (const [id, ok] of Object.entries(FEATURE_STATUS)) check(ok.includes(got[id]), `${label}: ${id} is ${ok.join(" or ")} (got ${got[id]})`);
+  const rest = Object.keys(got).filter((id) => !(id in FEATURE_STATUS));
+  check(rest.length === 20 && rest.every((id) => got[id] === "passed" || got[id] === "partially covered"), `${label}: every other feature test passed (${rest.filter((id) => got[id] !== "passed" && got[id] !== "partially covered").map((id) => `${id} ${got[id]}`).join(", ") || "all"})`);
+  check(got["FX-031"] === "passed", `${label}: FX-031 ran with PRODUCT_ID from the test data file (got ${got["FX-031"]})`);
+  check(got["FX-041"] === "passed", `${label}: FX-041, a public call sent without credentials, is a normal test, not an auth test (got ${got["FX-041"]})`);
+  const outputs = ["out/summary.json", "out/traceability.csv"].map((f) => fs.readFileSync(path.join(ROOT, f), "utf8")).join("\n") + fs.readdirSync(path.join(ROOT, "generated")).filter((f) => f.endsWith(".ts")).map((f) => fs.readFileSync(path.join(ROOT, "generated", f), "utf8")).join("\n");
+  const leaked = [TOKEN.replace(/^Bearer /, ""), "literal-api-key-123456", "Sup3rSecretPw!", "rest-literal-token-998877", "yaml-only-secret-value-4242", "Robot-Pass-2026!"].filter((x) => outputs.includes(x));
+  check(!leaked.length, `${label}: no secret from the suites in the summary, traceability or specs${leaked.length ? ` (found ${leaked.join(", ")})` : ""}`);
+  const contract = spawnSync(process.execPath, [tsxEntry(), "agent/check-contract.ts"], { cwd: ROOT, encoding: "utf8" });
+  check(contract.status === 0, `${label}: contract check passes`);
+}
 
 function checkRobotRun(label, summary, mode) {
   const t = summary.testCases;
@@ -278,7 +301,7 @@ const exported = [];
 try {
   api = await startApi(false);
   atlassian = await startAtlassian();
-  for (const { input, framework, sheet, args: given = [], confluence, noExport, statuses, probes, clients, setupChains, robot } of INPUTS) {
+  for (const { input, framework, sheet, args: given = [], confluence, noExport, statuses, probes, clients, setupChains, robot, robotFeatures } of INPUTS) {
     const env = { ...process.env, FAKE_MODEL: "1", LOCAL_API_AUTH_VALUE: TOKEN };
     const args = confluence ? ["--test-cases", `${atlassian.url}/wiki/spaces/QA/pages/${CONFLUENCE_PAGE_ID}/Local+shop+API+test+cases`, "--test-cases-mode", sheet] : given;
     if (confluence) Object.assign(env, atlassian.env);
@@ -297,6 +320,7 @@ try {
     if (setupChains) checkSetupRun(`${input} (setup chains)`, summary);
     if (probes) checkProbesRun(`${input} (probes)`, summary);
     else if (statuses) checkStatusesRun(`${input} (statuses)`, summary);
+    else if (robotFeatures) checkRobotFeatures(`${input} (Robot feature suites)`, summary);
     else if (robot) checkRobotRun(`${input} (Robot suite, ${robot})`, summary, robot);
     else if (sheet) checkSheetRun(`${input} (${confluence ? "Confluence link, " : ""}${sheet})`, summary, sheet, confluence ? "confluence" : null);
     else check(summary.testCases === null, `${input}: no test case sheet, summary.testCases is null`);

@@ -461,6 +461,16 @@ function declaredIdField(config: Config, endpointId: string): string | undefined
   return undefined;
 }
 
+// A response body shown in an error message: JSON goes through the field rules too, so a value in a
+// field named like a credential ("token" in a register answer) is hidden, not only the text patterns.
+function errorBody(text: string): string {
+  try {
+    return JSON.stringify(redactValue(JSON.parse(text), undefined, { replaced: 0 }));
+  } catch {
+    return redactText(text, { replaced: 0 });
+  }
+}
+
 // Calls endpointId with its sample body, query and headers and returns the id read from idField.
 // idField defaults to the one declared by the first endpoint whose setup references endpointId.
 // params fills placeholders in the setup endpoint's own path (a nested resource such as
@@ -486,7 +496,7 @@ export async function createResource(
   const response = await client.fetch(path, options as Parameters<APIRequestContext['fetch']>[1]);
   const text = await response.text();
   if (!response.ok()) {
-    throw new Error(`createResource(${endpointId}) failed: status ${response.status()}, body: ${scrubSecrets(text, clients.secrets())}`);
+    throw new Error(`createResource(${endpointId}) failed: status ${response.status()}, body: ${scrubSecrets(errorBody(text), clients.secrets())}`);
   }
   let id: unknown;
   try {
@@ -497,7 +507,7 @@ export async function createResource(
   }
   if (typeof id === 'object') id = undefined;
   if (id === undefined || id === null || id === '') {
-    throw new Error(`createResource(${endpointId}) returned no "${field}": status ${response.status()}, body: ${scrubSecrets(text, clients.secrets())}`);
+    throw new Error(`createResource(${endpointId}) returned no "${field}": status ${response.status()}, body: ${scrubSecrets(errorBody(text), clients.secrets())}`);
   }
   clients.created.push({ endpointId, id: String(id), params: own, source: 'setup' });
   return String(id);

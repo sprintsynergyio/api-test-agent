@@ -224,6 +224,21 @@ try {
     }
   });
 
+  await check('live: a wrong idField names the field and shows the body, with the issued token hidden', async () => {
+    const config = live();
+    const clients = await createClients(config, AUTH);
+    try {
+      const err = await createResource(config, clients, 'register', 'id').then(() => null, (e: Error) => e);
+      assert.ok(err, 'expected an error for idField "id" on a { user: { id }, token } answer');
+      assert.match(err.message, /createResource\(register\) returned no "id": status 201, body: \{"user":\{"id":\d+/);
+      assert.match(err.message, /"token":"<token>"/);
+      assert.doesNotMatch(err.message, /"token":"(?!<token>)/);
+      await cleanupResources(config, clients);
+    } finally {
+      await disposeClients(clients);
+    }
+  });
+
   await check('live: every endpoint of input/local-shop-setup.json probes usable, and the probe leaves the API as it found it', async () => {
     const run = await probeAll(live(), AUTH);
     const bad = [...run.results.values()].filter((r) => !r.usable).map((r) => `${r.endpointId}: ${r.status} ${r.error ?? ''}`);

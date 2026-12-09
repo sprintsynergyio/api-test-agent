@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import YAML from 'yaml';
 import { isCredentialHeader, looksLikeSecretName } from './importers/core';
+import { readPythonVariables } from './robot-pyvars';
 import type { CaseField, ParsedSheet, SheetCase, SheetWarning } from './test-cases';
 
 // Robot Framework API suites (RequestsLibrary, and the basics of RESTinstance) as a test case source.
@@ -16,7 +17,8 @@ import type { CaseField, ParsedSheet, SheetCase, SheetWarning } from './test-cas
 
 export const ROBOT_EXTENSIONS = ['.robot'];
 const RESOURCE_EXTENSIONS = ['.robot', '.resource'];
-const VARIABLE_FILE_EXTENSIONS = ['.yaml', '.yml'];
+// .py variable files are read as text (agent/robot-pyvars.ts), never run.
+const VARIABLE_FILE_EXTENSIONS = ['.yaml', '.yml', '.py'];
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 200;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
@@ -202,7 +204,7 @@ function fsIO(): RobotIO {
   return {
     read(path) {
       const ext = extname(path).toLowerCase();
-      if (![...RESOURCE_EXTENSIONS, ...VARIABLE_FILE_EXTENSIONS].includes(ext)) return { error: `not read: only ${[...RESOURCE_EXTENSIONS, ...VARIABLE_FILE_EXTENSIONS].join(', ')} files are read` };
+      if (![...RESOURCE_EXTENSIONS, ...VARIABLE_FILE_EXTENSIONS].includes(ext)) return { error: `only ${[...RESOURCE_EXTENSIONS, ...VARIABLE_FILE_EXTENSIONS].join(', ')} files are read` };
       let size: number;
       try {
         const st = statSync(path);
@@ -292,13 +294,19 @@ function loadImports(suite: Suite, io: RobotIO, world: World, seen: Set<string>,
     } else if (name === 'variables' && args[0]) {
       const p = importPath(args[0], suite.file);
       const ext = extname(p).toLowerCase();
-      if (ext === '.py') {
-        world.warnings.push(`${shortPath(suite.file)}: Variables ${args[0]} is a Python file and is never run; its values become [NAME] placeholders for the test data file`);
-        continue;
-      }
       const got = io.read(p);
       if ('error' in got) {
-        world.warnings.push(`${shortPath(suite.file)}: Variables ${args[0]} not read (${got.error})`);
+        world.warnings.push(`${shortPath(suite.file)}: Variables ${args[0]} not read (${got.error})${ext === '.py' ? '; its values become [NAME] placeholders for the test data file' : ''}`);
+        continue;
+      }
+      if (ext === '.py') {
+        // Read as text, never run: plain values only (agent/robot-pyvars.ts).
+        const py = readPythonVariables(got.text);
+        for (const [k, v] of Object.entries(py.values)) {
+          world.variables.set(norm(k.replace(/^(LIST|DICT)__/, '')), looksLikeSecretName(k) ? new Sym('secret', null, [], k) : fromYaml(v, ctx));
+        }
+        if (py.notRead.length) world.warnings.push(`${shortPath(suite.file)}: Variables ${args[0]}: ${py.notRead.length} value(s) are not plain values and were not read (the file is never run): ${py.notRead.slice(0, 12).join(', ')}${py.notRead.length > 12 ? ', ...' : ''}; where they are used they become [NAME] placeholders for the test data file`);
+        if (py.hasGetVariables) world.warnings.push(`${shortPath(suite.file)}: Variables ${args[0]} defines get_variables(), which is never run; only its top-level values were read`);
         continue;
       }
       try {
@@ -1331,10 +1339,19 @@ function bodyOf(r: Req, trace: Trace): { label: string; text: string } | null {
   return { label, text: r.files ? `${text} with a multipart file upload (files=)` : text };
 }
 
+// The statuses a Robot test expects for one request: its expected_status and its status checks.
+function statusesOf(r: Req, trace: Trace): number[] {
+  return [...new Set([...(Array.isArray(r.expected) ? r.expected : []), ...trace.checks.filter((c) => c.req === r.index && Array.isArray(c.status)).flatMap((c) => c.status as number[])])];
+}
+
+// Headers, credentials by name only. A request without credentials is called out only when the test
+// expects it to be refused (401 or 403): that is an auth test. A public call that simply sends none is
+// not, and the agent's own tests send the session credentials anyway, so it says nothing about auth.
 function headerText(r: Req, trace: Trace): string {
   const plain = Object.entries(r.headers).filter(([h]) => !isCredentialHeader(h) && !/^(content-type|accept|user-agent)$/i.test(h)).map(([h, v]) => `${h}: ${toText(v, trace, 'text')}`);
-  const auth = !r.sessionKnown ? 'auth unknown: the session is created where the converter cannot see it' : r.auth ? 'the auth credentials of the session are sent' : 'no auth credentials are sent';
-  return [...plain, auth].join('; ');
+  const refused = statusesOf(r, trace).some((s) => s === 401 || s === 403);
+  const auth = !r.sessionKnown ? 'auth unknown: the session is created where the converter cannot see it' : r.auth ? 'the auth credentials of the session are sent' : refused ? 'sent without auth credentials' : '';
+  return [...plain, auth].filter(Boolean).join('; ');
 }
 
 function queryText(r: Req, trace: Trace): string | null {
@@ -1350,7 +1367,8 @@ function describeRequest(r: Req, trace: Trace): string[] {
   const out = [`${requestLine(r, trace)}`];
   const q = queryText(r, trace);
   if (q) out.push(`Query: ${q}`);
-  out.push(`Headers: ${headerText(r, trace)}`);
+  const headers = headerText(r, trace);
+  if (headers) out.push(`Headers: ${headers}`);
   const b = bodyOf(r, trace);
   if (b) out.push(`${b.label}: ${b.text}`);
   return out;
@@ -1413,7 +1431,7 @@ function toCase(w: TestWalk, defaultId: string, warnings: SheetWarning[]): Sheet
     const ownStatus = own.filter((c) => c.status);
     if (ownStatus.length) for (const c of ownStatus) expected.push(c.text);
     else if (Array.isArray(primary.expected)) expected.push(`Status ${primary.expected.join(' or ')}`);
-    else if (primary.expected === null && primary.defaultSuccess) expected.push('Status 2xx (any success status; RequestsLibrary fails the Robot test on an error status)');
+    else if (primary.expected === null && primary.defaultSuccess) expected.push('Status 2xx (any success status)');
     for (const c of own.filter((x) => !x.status)) expected.push(c.text);
     for (const r of t.reqs.filter((x) => (x.phase === 'body' || x.phase === 'setup') && x.index !== primary.index)) {
       const own = checks.filter((c) => c.req === r.index);
@@ -1470,8 +1488,17 @@ function toCase(w: TestWalk, defaultId: string, warnings: SheetWarning[]): Sheet
   return c;
 }
 
+// "02_tags_and_templates.robot" gives TAGS-AND-TEMPLATES: the order number is dropped, and a long name
+// is cut at a word, at most 20 characters.
 function prefixFor(file: string): string {
-  return basename(file, extname(file)).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'ROBOT';
+  const words = basename(file, extname(file)).replace(/^\d+[\s_.-]*/, '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  let out = '';
+  for (const w of words) {
+    const next = out ? `${out}-${w}` : w;
+    if (next.length > 20) break;
+    out = next;
+  }
+  return out || words[0]?.slice(0, 20) || 'ROBOT';
 }
 
 // Robot suites to a parsed sheet. sources: the .robot files, in order.
@@ -1486,7 +1513,8 @@ export function robotSheet(sources: { file: string; text: string }[], io: RobotI
       continue;
     }
     const walked = walkSuite(suite, io);
-    for (const w of walked.warnings) warnings.push({ row: null, caseId: null, message: w });
+    // A resource or variable file several suites import warns once.
+    for (const w of walked.warnings) if (!warnings.some((x) => x.caseId === null && x.message === w)) warnings.push({ row: null, caseId: null, message: w });
     const suiteReqs = walked.suiteTrace.reqs;
     if (suiteReqs.length) warnings.push({ row: null, caseId: null, message: `${shortPath(src.file)}: the Suite Setup sends ${suiteReqs.map((r) => requestLine(r, walked.suiteTrace)).join(', ')}; if that is a login, set the login auth type in the input (CLAUDE.md, Auth)` });
     const prefix = prefixFor(src.file);
@@ -1605,10 +1633,10 @@ export type RobotRequest = {
   success: boolean;
 };
 
-export function robotRequests(text: string, file = 'suite.robot'): { requests: RobotRequest[]; warnings: string[] } {
+export function robotRequests(text: string, file = 'suite.robot', io: RobotIO = NO_IO): { requests: RobotRequest[]; warnings: string[] } {
   const suite = parseSuiteText(text, file);
   if (!suite.tests.length && !suite.keywords.length) throw new RobotError('no *** Test Cases *** or *** Keywords *** section found: is this a Robot Framework .robot file?');
-  const walked = walkSuite(suite, NO_IO);
+  const walked = walkSuite(suite, io);
   const out: RobotRequest[] = [];
   const traces: { name: string; line: number; trace: Trace; only?: Phase[] }[] = [{ name: 'Suite Setup', line: 0, trace: walked.suiteTrace }, ...walked.tests.map((w) => ({ name: w.name, line: w.line, trace: w.trace, only: ['setup', 'body', 'teardown'] as Phase[] }))];
   for (const { name, trace, only } of traces) {
@@ -1633,6 +1661,36 @@ export function robotRequests(text: string, file = 'suite.robot'): { requests: R
     }
   }
   return { requests: out, warnings: walked.warnings.map((w) => w.replace(/^[^:]+: /, '')) };
+}
+
+// The requests of a .robot file or a folder of them on disk (npm run -s import robot -- <path>): the same
+// walk as above, but resource files, .yaml/.yml/.py variable files and the keywords in them are read
+// (the same files and limits as --test-cases <folder>), so requests sent from resource keywords are found.
+export function robotRequestsFromPath(path: string): { requests: RobotRequest[]; warnings: string[] } {
+  let files: string[];
+  try {
+    files = robotFiles(path);
+  } catch (err) {
+    if (err instanceof RobotError) throw err;
+    throw new RobotError(`cannot read ${path}: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`);
+  }
+  const io = fsIO();
+  let total = 0;
+  const requests: RobotRequest[] = [];
+  const warnings: string[] = [];
+  for (const file of files) {
+    const size = statSync(file).size;
+    if (size > MAX_FILE_BYTES) throw new RobotError(`${shortPath(file)} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+    if ((total += size) > MAX_TOTAL_BYTES) throw new RobotError(`the .robot files in ${path} are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MB together`);
+    const text = readFileSync(file, 'utf8');
+    // A suite with only keywords or settings (an __init__.robot, say) has no requests of its own.
+    if (!/\*{3}\s*(test cases?|tasks?|keywords?)\s*\*{3}/i.test(text)) continue;
+    const found = robotRequests(text, resolve(file), io);
+    const name = shortPath(file);
+    requests.push(...found.requests.map((r) => ({ ...r, test: files.length > 1 ? `${name}: ${r.test}` : r.test })));
+    for (const w of found.warnings) if (!warnings.includes(w)) warnings.push(w);
+  }
+  return { requests, warnings };
 }
 
 // For tests: the internal walk.
